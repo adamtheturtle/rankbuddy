@@ -114,9 +114,19 @@ final class FavoritesSyncCoordinator {
     private let validAccountIDs: () -> Set<String>
     private let localToCloudAccountID: (String) -> String?
     private let cloudToLocalAccountID: (String) -> String?
-    private var isAdopting = false
-    private var isActive = false
-    private var isStarted = false
+    private enum Activation {
+        case notStarted
+        case awaitingAvailability
+        case active
+    }
+
+    private enum LocalWrites {
+        case allowed
+        case applyingRemote
+    }
+
+    private var activation = Activation.notStarted
+    private var localWrites = LocalWrites.allowed
 
     init(
         favorites: FavoritesStore,
@@ -134,14 +144,14 @@ final class FavoritesSyncCoordinator {
 
     /// Whether sync is active (the backing store is usable).
     var isEnabled: Bool {
-        isActive
+        activation == .active
     }
 
     /// Begins observing immediately and activates now or when iCloud later becomes available.
     func start() {
-        guard !isStarted else { return }
+        guard activation == .notStarted else { return }
 
-        isStarted = true
+        activation = .awaitingAvailability
         store.onAvailabilityChange = { [weak self] in self?.availabilityChanged() }
         store.onExternalChange = { [weak self] in self?.externalChange() }
         favorites.onChange = { [weak self] in self?.pushLocal() }
@@ -150,19 +160,19 @@ final class FavoritesSyncCoordinator {
 
     private func availabilityChanged() {
         guard store.isAvailable else {
-            isActive = false
+            activation = .awaitingAvailability
             return
         }
-        guard !isActive else { return }
+        guard activation != .active else { return }
 
-        isActive = true
+        activation = .active
         adoptRemote()
         store.synchronize()
     }
 
     private func externalChange() {
         availabilityChanged()
-        if isActive {
+        if activation == .active {
             adoptRemote(isExternalChange: true)
         }
     }
@@ -211,8 +221,9 @@ final class FavoritesSyncCoordinator {
             pushLocal()
             return
         }
-        isAdopting = true
-        defer { isAdopting = false }
+        let previousWrites = localWrites
+        localWrites = .applyingRemote
+        defer { localWrites = previousWrites }
         favorites.adopt(remote, modifiedAt: remoteModifiedAt)
         if needsRemoteRepair,
            let data = try? JSONEncoder().encode(FavoritesSyncPayload(
@@ -228,7 +239,7 @@ final class FavoritesSyncCoordinator {
     /// a remote one or the store is unavailable.
     func pushLocal() {
         let cloudFavorites = cloudFavorites(from: favorites.favorites)
-        guard !isAdopting, store.isAvailable,
+        guard localWrites == .allowed, store.isAvailable,
               let data = try? JSONEncoder().encode(FavoritesSyncPayload(
                   favorites: cloudFavorites,
                   modifiedAt: favorites.modifiedAt
