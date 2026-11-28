@@ -23,7 +23,9 @@ final class TemplateQuestionEditorModel {
         case exhausted
 
         var cursor: String? {
-            if case let .after(cursor) = self { return cursor }
+            if case let .after(cursor) = self {
+                return cursor
+            }
             return nil
         }
     }
@@ -45,17 +47,31 @@ final class TemplateQuestionEditorModel {
     private var membership = Membership.needsRefresh
     private var questionPages = QuestionPages.ready(.first)
 
-    var nextCursor: String? { questionPages.position.cursor }
+    var nextCursor: String? {
+        questionPages.position.cursor
+    }
+
     var didLoadQuestions: Bool {
-        if case .first = questionPages.position { return false }
+        if case .first = questionPages.position {
+            return false
+        }
         return true
     }
+
     var isLoading: Bool {
-        if case .loading = questionPages { return true }
+        if case .loading = questionPages {
+            return true
+        }
         return false
     }
-    var isSaving: Bool { membership == .saving || membership == .verifyingSave }
-    var needsRefresh: Bool { membership != .current }
+
+    var isSaving: Bool {
+        membership == .saving || membership == .verifyingSave
+    }
+
+    var needsRefresh: Bool {
+        membership != .current
+    }
 
     var errorMessage: String?
     var query = ""
@@ -83,13 +99,16 @@ final class TemplateQuestionEditorModel {
     @discardableResult
     func refresh() async -> Bool {
         guard !isSaving, membership != .refreshing else { return false }
+
         membership = .refreshing
         return await refreshMembership()
     }
 
     private func refreshMembership() async -> Bool {
         defer {
-            if membership != .current { membership = .needsRefresh }
+            if membership != .current {
+                membership = .needsRefresh
+            }
         }
         do {
             let fresh = try await TemplateLibrary.detail(record, client: client)
@@ -113,11 +132,16 @@ final class TemplateQuestionEditorModel {
 
     func loadMore() async {
         guard case let .ready(position) = questionPages else { return }
-        if case .exhausted = position { return }
+
+        if case .exhausted = position {
+            return
+        }
 
         questionPages = .loading(position)
         defer {
-            if case .loading = questionPages { questionPages = .ready(position) }
+            if case .loading = questionPages {
+                questionPages = .ready(position)
+            }
         }
         do {
             let cursor = position.cursor
