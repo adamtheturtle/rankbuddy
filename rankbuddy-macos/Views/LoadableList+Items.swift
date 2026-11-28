@@ -137,7 +137,9 @@ extension LoadableList {
         guard !Task.isCancelled else { return }
 
         let generation = UUID()
-        loadGeneration = generation
+        firstPageWork = .searching(generation)
+        resetPaginationWork()
+        defer { finishFirstPage(generation) }
         detailItem = nil
         selection = []
         pagesLoaded = 1
@@ -147,6 +149,7 @@ extension LoadableList {
             guard let page = try await loadCurrentPage(nil),
                   generation == loadGeneration, !Task.isCancelled else { return }
 
+            resetPaginationWork()
             items = page.items
             if refreshesCanonicalFirstPage {
                 onItemsLoaded(page.items)

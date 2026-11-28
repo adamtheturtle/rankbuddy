@@ -190,11 +190,14 @@ struct LoadableList<Item: Identifiable & Hashable & Sendable & Codable, Row: Vie
     @State var nextCursor: String?
     /// Exact collection total from the most recent page envelope, when the endpoint provides one.
     @State var totalCount: Int?
-    @State var isLoadingMore = false
-    @State var loadMoreError: String?
+    @State var nextPageWork = NextPageWork.idle
     @State var loadedCursors: Set<String> = []
     /// Invalidates pagination responses whenever a new first-page load begins.
-    @State var loadGeneration = UUID()
+    @State var firstPageWork = FirstPageWork.idle(UUID())
+    var loadGeneration: UUID {
+        firstPageWork.generation
+    }
+
     /// How many pages are currently loaded. Auto-refresh only fires on the first page, so it
     /// never yanks a user who has paged deep back to the top (#69).
     @State var pagesLoaded = 1
@@ -225,11 +228,10 @@ struct LoadableList<Item: Identifiable & Hashable & Sendable & Codable, Row: Vie
     @State var scrollTarget: Item.ID?
     /// Guards restoration to once per load cycle, so navigating back doesn't re-push.
     @State var didRestore = false
-    @State var isFilterLoading = false // search-paging spinner vs. a premature "No results" (#86)
+    @State var isScanningFilter = false
     /// True while a fresh load runs *behind already-shown cached rows* (#102), so re-entering a
     /// section reads as "refreshing" in the subtitle rather than silently or with a full spinner.
     /// Set by the loading extension; only ever true when rows are already on screen.
-    @State var isBackgroundRefreshing = false
     /// A non-blocking failure from refreshing already-visible rows.
     @State var backgroundRefreshError: String?
     /// A merged load may contain valid rows while omitting named accounts. Keep those rows usable

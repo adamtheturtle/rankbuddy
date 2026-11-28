@@ -7,6 +7,64 @@ import HackerRankKit
 import SwiftUI
 
 extension LoadableList {
+    enum FirstPageWork {
+        case idle(UUID)
+        case loading(UUID)
+        case refreshing(UUID)
+        case filtering(UUID)
+        case searching(UUID)
+
+        var generation: UUID {
+            switch self {
+            case let .idle(id), let .loading(id), let .refreshing(id), let .filtering(id), let .searching(id):
+                id
+            }
+        }
+    }
+
+    enum NextPageWork: Equatable {
+        case idle
+        case loading(UUID, cursor: String)
+        case failed(String)
+    }
+
+    var isLoadingMore: Bool {
+        if case .loading = nextPageWork {
+            return true
+        }
+        return false
+    }
+
+    var loadMoreError: String? {
+        if case let .failed(message) = nextPageWork {
+            return message
+        }
+        return nil
+    }
+
+    var isFilterLoading: Bool {
+        get {
+            if case .filtering = firstPageWork {
+                return true
+            }
+            return isScanningFilter
+        }
+        nonmutating set { isScanningFilter = newValue }
+    }
+
+    var isBackgroundRefreshing: Bool {
+        if case .refreshing = firstPageWork {
+            return true
+        }
+        return false
+    }
+
+    func finishFirstPage(_ generation: UUID) {
+        if generation == loadGeneration {
+            firstPageWork = .idle(generation)
+        }
+    }
+
     // Resets and loads the first page. Cached rows show instantly while the fresh load refreshes
     // them in the background, so returning to a section does not flash a full-screen spinner.
     // swiftlint:disable:next cyclomatic_complexity function_body_length
@@ -14,12 +72,12 @@ extension LoadableList {
         guard !Task.isCancelled else { return }
 
         let generation = UUID()
-        loadGeneration = generation
+        firstPageWork = .loading(generation)
+        resetPaginationWork()
+        defer { finishFirstPage(generation) }
         didRestore = false
-        loadMoreError = nil
         backgroundRefreshError = nil
         partialLoadWarning = nil
-        loadedCursors = []
         query = ListQuery.restoredQuery(key: ListQuery.queryKey(restorationKey))
         if filterDate != nil {
             dateRange = ListQuery.restoredRange(key: ListQuery.filterKey(restorationKey))
@@ -60,14 +118,14 @@ extension LoadableList {
             totalCount = cached.totalCount
             phase = .loaded
             // Cached rows are shown immediately; the load below is a background refresh (#102).
-            isBackgroundRefreshing = true
+            firstPageWork = .refreshing(generation)
             await restoreIfNeeded(items, isProvisional: true)
         } else if preservesVisibleState {
             // Keep the current rows/detail in place until the server returns the filtered page, so
             // changing an interviews date chip doesn't flash through an empty intermediate state.
             nextCursor = nil
             totalCount = nil
-            isBackgroundRefreshing = true
+            firstPageWork = .refreshing(generation)
         } else {
             items = []
             nextCursor = nil
@@ -76,26 +134,17 @@ extension LoadableList {
                 // Keep the loaded list shell in place while the server resolves the filter, so
                 // restoring a filtered interviews list doesn't flash through the full-screen loader.
                 phase = .loaded
-                isFilterLoading = true
+                firstPageWork = .filtering(generation)
             } else {
                 phase = .loading
             }
         }
 
-        // Always clear refresh/filter hints once the fresh load settles, whichever way it goes.
-        defer {
-            if generation == loadGeneration {
-                isBackgroundRefreshing = false
-                if isServerFilterReload {
-                    isFilterLoading = false
-                }
-            }
-        }
-
         do {
-            guard let page = try await loadCurrentPage(nil) else { return }
-            guard generation == loadGeneration, !Task.isCancelled else { return }
+            let response = try await loadCurrentPage(nil)
+            guard let page = response, generation == loadGeneration, !Task.isCancelled else { return }
 
+            resetPaginationWork()
             items = page.items
             if !isServerSearching {
                 onItemsLoaded(page.items)
@@ -118,6 +167,7 @@ extension LoadableList {
 
             if let partial = error as? PartialMergedPage<Item> {
                 let page = partial.page
+                resetPaginationWork()
                 items = page.items
                 if !isServerSearching {
                     onItemsLoaded(page.items)
@@ -154,61 +204,64 @@ extension LoadableList {
     /// Appends the next page when the user nears the end. A failed load-more keeps both the
     /// items and cursor, then waits for an explicit retry. Internal so the search auto-load
     /// extension (`LoadableList+Search`) can drive it too.
+    func clearPageFailure() {
+        if case .failed = nextPageWork {
+            nextPageWork = .idle
+        }
+    }
+
+    func resetPaginationWork() {
+        nextPageWork = .idle
+        loadedCursors = []
+    }
+
     func loadMore() async {
-        guard let cursor = nextCursor, !isLoadingMore, loadMoreError == nil else { return }
+        guard let cursor = nextCursor, nextPageWork == .idle else { return }
 
-        let generation = loadGeneration
-        isLoadingMore = true
-        defer { isLoadingMore = false }
+        let work = NextPageWork.loading(UUID(), cursor: cursor)
+        nextPageWork = work
+        defer {
+            if nextPageWork == work {
+                nextPageWork = .idle
+            }
+        }
         do {
-            guard let page = try await loadCurrentPage(cursor) else { return }
-            guard generation == loadGeneration else { return }
+            guard let page = try await loadCurrentPage(cursor),
+                  nextPageWork == work, !Task.isCancelled else { return }
 
-            if page.next == cursor || page.next.map(loadedCursors.contains) == true {
-                loadMoreError = "The server repeated an earlier page. Retry to check again."
-                return
+            if await applyNextPage(page, after: cursor, partialWarning: nil), nextPageWork == work {
+                resolvePendingDeepLinkIfLoaded()
             }
-            if page.items.isEmpty, page.next != nil {
-                loadMoreError = "The server returned an empty page before the end. Retry to check again."
-                return
-            }
-
-            loadedCursors.insert(cursor)
-            items = ListPageMerge.merge(items, with: page.items)
-            onItemsLoaded(page.items)
-            nextCursor = page.next
-            totalCount = page.totalCount ?? totalCount
-            pagesLoaded += 1
-            loadMoreError = nil
-            partialLoadWarning = nil
-            await restoreIfNeeded(items)
-            resolvePendingDeepLinkIfLoaded()
         } catch {
-            guard generation == loadGeneration else { return }
+            guard nextPageWork == work, !Task.isCancelled else { return }
 
             if let partial = error as? PartialMergedPage<Item> {
-                let page = partial.page
-                if page.next == cursor || page.next.map(loadedCursors.contains) == true {
-                    loadMoreError = "The server repeated an earlier page. Retry to check again."
-                    return
-                }
-                if page.items.isEmpty, page.next != nil {
-                    loadMoreError = "The server returned an empty page before the end. Retry to check again."
-                    return
-                }
-                loadedCursors.insert(cursor)
-                items = ListPageMerge.merge(items, with: page.items)
-                onItemsLoaded(page.items)
-                nextCursor = page.next
-                totalCount = page.totalCount ?? totalCount
-                pagesLoaded += 1
-                partialLoadWarning = partial.warning
-                await restoreIfNeeded(items)
-                return
+                _ = await applyNextPage(partial.page, after: cursor, partialWarning: partial.warning)
+            } else {
+                nextPageWork = .failed(message(for: error))
             }
-
-            loadMoreError = message(for: error)
         }
+    }
+
+    private func applyNextPage(_ page: Page<Item>, after cursor: String, partialWarning: String?) async -> Bool {
+        if page.next == cursor || page.next.map(loadedCursors.contains) == true {
+            nextPageWork = .failed("The server repeated an earlier page. Retry to check again.")
+            return false
+        }
+        if page.items.isEmpty, page.next != nil {
+            nextPageWork = .failed("The server returned an empty page before the end. Retry to check again.")
+            return false
+        }
+
+        loadedCursors.insert(cursor)
+        items = ListPageMerge.merge(items, with: page.items)
+        onItemsLoaded(page.items)
+        nextCursor = page.next
+        totalCount = page.totalCount ?? totalCount
+        pagesLoaded += 1
+        partialLoadWarning = partialWarning
+        await restoreIfNeeded(items)
+        return true
     }
 
     func message(for error: Error) -> String {
