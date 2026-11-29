@@ -9,14 +9,70 @@ import Observation
 
 @Observable
 final class TemplateQuestionEditorModel {
+    private enum Membership {
+        case needsRefresh
+        case refreshing
+        case current
+        case saving
+        case verifyingSave
+    }
+
+    private enum PagePosition {
+        case first
+        case after(String)
+        case exhausted
+
+        var cursor: String? {
+            if case let .after(cursor) = self {
+                return cursor
+            }
+            return nil
+        }
+    }
+
+    private enum QuestionPages {
+        case ready(PagePosition)
+        case loading(PagePosition)
+
+        var position: PagePosition {
+            switch self {
+            case let .ready(position), let .loading(position): position
+            }
+        }
+    }
+
     private(set) var record: TemplateRecord
     private(set) var availableQuestions: [Question] = []
-    private(set) var nextCursor: String?
     private(set) var totalCount: Int?
-    private(set) var didLoadQuestions = false
-    private(set) var isLoading = false
-    private(set) var isSaving = false
-    private(set) var needsRefresh = true
+    private var membership = Membership.needsRefresh
+    private var questionPages = QuestionPages.ready(.first)
+
+    var nextCursor: String? {
+        questionPages.position.cursor
+    }
+
+    var didLoadQuestions: Bool {
+        if case .first = questionPages.position {
+            return false
+        }
+        return true
+    }
+
+    var isLoading: Bool {
+        if case .loading = questionPages {
+            return true
+        }
+        return false
+    }
+
+    var isSaving: Bool {
+        membership == .saving || membership == .verifyingSave
+    }
+
+    var needsRefresh: Bool {
+        membership != .current
+    }
+
     var errorMessage: String?
     var query = ""
     private let client: HackerRankClient
@@ -42,6 +98,18 @@ final class TemplateQuestionEditorModel {
 
     @discardableResult
     func refresh() async -> Bool {
+        guard !isSaving, membership != .refreshing else { return false }
+
+        membership = .refreshing
+        return await refreshMembership()
+    }
+
+    private func refreshMembership() async -> Bool {
+        defer {
+            if membership != .current {
+                membership = .needsRefresh
+            }
+        }
         do {
             let fresh = try await TemplateLibrary.detail(record, client: client)
             try Task.checkCancellation()
@@ -51,7 +119,7 @@ final class TemplateQuestionEditorModel {
             }
 
             record = fresh
-            needsRefresh = false
+            membership = .current
             errorMessage = nil
             return true
         } catch {
@@ -63,22 +131,30 @@ final class TemplateQuestionEditorModel {
     }
 
     func loadMore() async {
-        guard !isLoading, !didLoadQuestions || nextCursor != nil else { return }
+        guard case let .ready(position) = questionPages else { return }
 
-        isLoading = true
-        defer { isLoading = false }
+        if case .exhausted = position {
+            return
+        }
+
+        questionPages = .loading(position)
+        defer {
+            if case .loading = questionPages {
+                questionPages = .ready(position)
+            }
+        }
         do {
-            guard let page = try await ListPageLoading.load({ try await client.questionsPage(after: nextCursor) })
+            let cursor = position.cursor
+            guard let page = try await ListPageLoading.load({ try await client.questionsPage(after: cursor) })
             else { return }
 
-            if page.next != nil, page.next == nextCursor {
+            if page.next != nil, page.next == cursor {
                 errorMessage = "The question library repeated a page. Try again."
                 return
             }
             availableQuestions = ListPageMerge.merge(availableQuestions, with: page.items)
-            nextCursor = page.next
+            questionPages = .ready(page.next.map(PagePosition.after) ?? .exhausted)
             totalCount = page.totalCount
-            didLoadQuestions = true
         } catch {
             errorMessage = rankCoverageError(error)
         }
@@ -115,17 +191,17 @@ final class TemplateQuestionEditorModel {
     }
 
     private func change(_ operation: () async throws -> Void) async {
-        isSaving = true
+        membership = .saving
         errorMessage = nil
-        needsRefresh = true
-        defer { isSaving = false }
         do {
             try await operation()
         } catch {
+            membership = .needsRefresh
             errorMessage = rankCoverageError(error)
             return
         }
-        if await !refresh() {
+        membership = .verifyingSave
+        if await !refreshMembership() {
             errorMessage = "The change was saved, but the template could not be refreshed. "
                 + "Refresh before making another change."
         }
