@@ -3,8 +3,8 @@
 //  rankbuddy-macos
 //
 
+import Foundation
 import HackerRankKit
-import SwiftUI
 
 extension LoadableList {
     enum FirstPageWork {
