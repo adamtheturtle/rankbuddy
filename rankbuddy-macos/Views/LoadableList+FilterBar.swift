@@ -184,7 +184,7 @@ extension LoadableList {
     private func discoverMoreValues(for facet: ListFacet<Item>) async {
         let existing = Set(ListQuery.facetOptions(facet, in: items))
         var pagesScanned = 0
-        loadMoreError = nil
+        clearPageFailure()
 
         while nextCursor != nil, pagesScanned < searchPageCap {
             let countBefore = items.count

@@ -93,7 +93,7 @@ extension LoadableList {
             Text(message)
                 .lineLimit(2)
             Button("Retry") {
-                loadMoreError = nil
+                clearPageFailure()
                 Task { await loadMore() }
             }
         }
