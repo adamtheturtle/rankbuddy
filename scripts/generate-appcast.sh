@@ -77,6 +77,11 @@ cp "$archive" "$archives_dir/$archive_name"
     --ed-key-file "$key_file" \
     --download-url-prefix "$download_prefix" \
     "$archives_dir"
+# Verify the exact enclosure against the app's key before replacing a previous feed.
+unset SPARKLE_PRIVATE_ED_KEY
+app="${RANKBUDDY_APP_PATH:-DerivedData-Release/Build/Products/Release/rankbuddy-macos.app}"
+swift "$repo_root/scripts/check-appcast.swift" "$archive" "$download_prefix$archive_name" \
+    "$app/Contents/Info.plist" "$archives_dir/appcast.xml"
 output_tmp="$(mktemp ./appcast.xml.tmp.XXXXXX)"
 cp "$archives_dir/appcast.xml" "$output_tmp"
 mv -f "$output_tmp" "$output"

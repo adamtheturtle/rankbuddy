@@ -63,3 +63,5 @@ After notarization, `scripts/generate-appcast.sh` selects the resolved Sparkle v
 It validates the tag, archive name, and download destination, signs the DMG enclosure, and publishes `appcast.xml` beside the DMG.
 Preflight and CI check that the resolved tool version is supported and that signing accepts only validated input and trusted archives.
 Tagged Release builds read the stable `releases/latest/download/appcast.xml` URL; ordinary Debug builds remain updater-free.
+Before publication, the release workflow verifies the enclosure URL, byte count and Ed25519 signature against the DMG and the public key embedded in the app.
+Set `RANKBUDDY_APP_PATH` when signing a local build outside the release build directory.
