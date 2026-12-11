@@ -56,6 +56,8 @@ scripts/package-and-notarize.sh \
 The packaging script expands Xcode entitlement placeholders and validates the profile's distribution type, expiry, team, application identifier, certificate and restricted entitlements.
 It embeds that profile before signing the app, including its team and application identifiers.
 It signs nested Sparkle code before the app, signs the DMG, requires accepted notarization, staples the DMG, and checks both the app and DMG with Gatekeeper.
+Before publication, `scripts/check-dmg-launch.sh` verifies both signatures and launches a fresh copy from the read-only image in demo mode.
+It requires a logged-in macOS GUI session and fails if the app exits early or fails to finish launching within 30 seconds.
 
 After notarization, `scripts/generate-appcast.sh` selects the resolved Sparkle version and verifies its tool archive against a pinned official SHA-256 before extracting it or writing the signing key.
 It validates the tag, archive name, and download destination, signs the DMG enclosure, and publishes `appcast.xml` beside the DMG.
